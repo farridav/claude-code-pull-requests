@@ -2,43 +2,50 @@
 
 Open pull requests from GitHub, GitLab and Azure DevOps in a pane beside the chat, each with its checks, review and draft state at a glance, and a button to have Claude review it.
 
-![The pull requests pane docked beside a Claude Code session in the terminal](docs/images/terminal.png)
-
 ## Overview
 
-The pane opens when the session starts. It lists the open pull requests (and GitLab merge requests) for the repos you're working in, grouped by repo, then yours from anywhere else.
+The pane opens when the session starts. It lists the open pull requests (and GitLab merge requests) for the repos you're working in, grouped by repo, then yours from the rest of the same organisations.
 
-Each repo is a card: click its name to fold it away (`▸`) or open it again (`▾`), and its header counts its PRs and tallies their checks. A GitLab project nested in groups goes by its own name. Each title is a link to the pull request, and **Review** under it asks Claude to review it.
-
-- **Your repos** are the git repo the session starts in, or every repo below it in a folder of repos, four levels deep at most. A pull request belongs to a repo when its target or its source matches any of the repo's remotes, so your PRs from a fork land under the repo you cloned. Each repo shows its five most recently updated.
-- **Elsewhere** are the open pull requests you wrote or are asked to review, anywhere else on GitHub or the GitLab hosts you use, grouped by repo. On Azure DevOps, that's only within the projects your session repos are in, plus the default project you gave `az devops configure` and any in `azureProjects`: `az` asks one project at a time.
-
-In Claude Code Desktop the pane sits beside the conversation:
+The header counts what's open, what's failing and what's waiting for your review:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/desktop-dark.png">
-  <img alt="The pull requests pane in Claude Code Desktop" src="docs/images/desktop-light.png" width="420">
+  <img alt="The Pull requests pane: a block for each repo with its pull requests, then Also in acme, in Claude Code Desktop" src="docs/images/desktop-light.png" width="466">
 </picture>
+
+In a terminal the icons are short words:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/terminal-dark.png">
+  <img alt="The Pull requests pane: a block for each repo with its pull requests, then Also in acme, in a terminal" src="docs/images/terminal-light.png" width="520">
+</picture>
+
+Each title links to the pull request. The eye (**review** in a terminal) asks Claude to review it. The chevron folds a block away, leaving its name and count.
+
+- **Your repos** are the git repo the session starts in, or every repo below it in a folder of repos, four levels deep at most. A pull request belongs to a repo when its target or its source matches any of the repo's remotes, so your PRs from a fork land under the repo you cloned. Each repo shows everyone's, the five most recently updated.
+- **Also in …** holds the open pull requests you wrote or are asked to review in repos you haven't cloned, one block per owner. The owners are those of your repos' remotes: a GitHub user or organisation, a GitLab top-level group, or an Azure DevOps organisation. On Azure DevOps that's only the projects your repos are in, as `az` asks one project at a time.
+- **Only the services your repos use are asked.** With no repo here on GitLab, GitLab isn't contacted and never asks for a login.
+
+Entering a worktree doesn't change the list: it stays with the folder the session started in.
 
 | Marker | Meaning |
 | --- | --- |
 | `✓` `✗` `●` `○` | Checks or pipeline passing, failing, running, or something else (cancelled, skipped, manual). Blank when there are none, and always blank on Azure DevOps |
-| `draft` | A draft |
-| `✔ approved` `✎ changes` | Approved, or changes requested (GitLab reports approval alone). On Azure DevOps, a vote to wait for the author or a rejection counts as changes |
-| `⚠ conflicts` | Conflicts with its target branch |
-| `◎ review` | Your review is requested |
-| `@name` | Its author, when it isn't you |
+| `Draft` | A draft |
+| `Approved` `Changes requested` | Where its review stands (GitLab reports approval alone). On Azure DevOps, a vote to wait for the author or a rejection counts as changes requested |
+| `Conflicts` | Conflicts with its target branch |
+| `Your review` | Your review is requested |
+| A name | Its author, when it isn't you |
 
 ## Commands
 
-`/prs` opens the pane, refreshes it and says how many it found. The titles stay in the pane, out of Claude's context, since most are other people's words. In the pane, **Refresh** (`r`) asks again, and each pull request's **Review** asks Claude to review it, by its link alone.
+`/prs` opens the pane, refreshes it and says how many it found. The titles stay in the pane, out of Claude's context, since most are other people's words. In the pane, Refresh (`r`) asks again. A review is asked for by the pull request's link alone.
 
 ## Settings
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `gitlabHosts` | `gitlab.com` | GitLab hosts to ask, comma-separated: your merge requests there, and those of any session repo whose remote is on one. Only these are asked, never a host a remote names on its own. Blank it if you don't use GitLab |
-| `azureProjects` | blank | Azure DevOps projects to ask for your pull requests and review requests, as comma-separated `org/project` (`acme/Mobile, acme/Platform`). `az`'s default project and those your repos are in are always asked |
+| `gitlabHosts` | `gitlab.com` | GitLab hosts that may be asked, comma-separated, each only when a repo here has a remote on it. A host a remote names on its own is never asked |
 | `refreshMinutes` | `5` | How often the pane asks again, once a minute at most |
 
 GitHub Enterprise isn't covered yet: only `github.com`. Nor is Azure DevOps Server: only `dev.azure.com` (and the older `visualstudio.com` remotes).
@@ -62,11 +69,12 @@ In the desktop app, where `/plugin` does not run: click + next to the prompt box
 ## Requirements
 
 - A Claude Code build where function hooks (mods) are enabled. This API is early access and may change between releases.
+- In the desktop app, Claude Code 2.1.345 or newer: on older builds the pane's icons stop it being drawn. A terminal is fine on older ones.
 - `git` on the `PATH`, to read each repo's remotes.
 - The command-line tool for each service you use, on the `PATH`; either is optional. The pane reads everything through them, with the logins you already have, and needs no token of its own.
   - **GitHub:** [GitHub CLI](https://cli.github.com) (`gh`)
   - **GitLab:** [GitLab CLI](https://gitlab.com/gitlab-org/cli#installation) (`glab`), for gitlab.com or your own hosts
-  - **Azure DevOps:** [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) (`az`) with its `azure-devops` extension (`az extension add --name azure-devops`). It asks the projects your session repos are on, and the default project from `az devops configure`
+  - **Azure DevOps:** [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) (`az`) with its `azure-devops` extension (`az extension add --name azure-devops`)
 - macOS or Linux. Windows paths are untested.
 
 ## Logging in
@@ -97,9 +105,11 @@ Or skip that: a service you're not logged in to shows in the pane with a **Log i
 
 **A GitLab host is missing.** Only the hosts in `gitlabHosts` are asked. Add yours there.
 
-**A repo of yours has no card.** A repo shows only when it has open pull requests, and only when one of its remotes is on github.com, dev.azure.com or a host in `gitlabHosts`. Start Claude Code in the repo, or in the folder that holds it, at most four levels up.
+**A pull request of yours is missing.** It shows only when a repo here has the same owner. Clone one of that owner's repos below this folder, or start Claude Code where you have one.
 
-**The list looks stale.** It refreshes every `refreshMinutes`. Press **Refresh** (`r`) or run `/prs` to ask now.
+**A repo of yours is missing.** A repo shows only when it has open pull requests, and only when one of its remotes is on github.com, dev.azure.com or a host in `gitlabHosts`. Start Claude Code in the repo, or in the folder that holds it, at most four levels up.
+
+**The list looks stale.** It refreshes every `refreshMinutes`. Press Refresh (`r`) or run `/prs` to ask now.
 
 ## What it hooks
 
@@ -107,7 +117,7 @@ Or skip that: a service you're not logged in to shows in the pane with a **Log i
 | --- | --- |
 | `session.start` | Registers `/prs`, opens the pane, refreshes, and starts the refresh timer |
 | `command.run` of `prs` | Opens the pane, refreshes, and answers with a count, never the titles |
-| `ui.render` of the `pull-requests` `Pane` | Draws the cards, with Refresh, Review, Log in and the token box |
+| `ui.render` of the `pull-requests` `Pane` | Draws the repos and their pull requests, with Refresh, Review, Log in and the token box |
 
 ## What it calls on `$`
 
@@ -118,10 +128,9 @@ Or skip that: a service you're not logged in to shows in the pane with a **Log i
 | Command | When |
 | --- | --- |
 | `git -C <repo> remote -v` | Each refresh, in each repo found |
-| `gh api graphql` | Each refresh: one request covering your PRs, your review requests and each repo's latest |
-| `glab api graphql --hostname <host>` | Each refresh, one request per GitLab host |
-| `az devops configure --list` | Each refresh, to find `az`'s default organisation and project |
-| `az repos pr list` | Each refresh, for `az`'s default project and each project a repo is on: two per project (`--creator=me`, `--reviewer=me`) and one per repo |
+| `gh api graphql` | Each refresh, when a repo is on GitHub: one request covering each repo's latest, and your PRs and review requests under each owner |
+| `glab api graphql --hostname <host>` | Each refresh, for each GitLab host a repo is on: one request for yours, and one for every eight repos, since GitLab limits how much a query may ask |
+| `az repos pr list` | Each refresh, for each project a repo is on: two per project (`--creator=me`, `--reviewer=me`) and one per repo |
 | `gh auth login --with-token`, `glab auth login --hostname <host> --stdin`, `az devops login --organization=<org>` | When you paste a token after Log in |
 
 A refresh happens at session start, on Refresh or `/prs`, and on the timer. Those and a login are the only network calls, and the queries only read.
@@ -145,6 +154,7 @@ claude --plugin-dir /path/to/claude-code-pull-requests
 CI (`.github/workflows/build.yml`) runs `deps`, `check`, `test` and `package` on every push and pull request to `main`. `typecheck` stays local: the API types come from a Claude Code session, and CI has none.
 
 - `hooks/register.tsx` is the hooks module: the pane, `/prs` and the refresh timer.
+- `hooks/ui.tsx` holds the pieces the pane is drawn with: the header, the tinted blocks and the icon buttons.
 - `hooks/prs.ts` finds the repos and their remotes, builds and parses the GraphQL queries, and groups the results.
 - `types/index.d.ts` is the contract for the values kept in `$.state`.
 - Tests are in `tests/`, one file for what each module covers.

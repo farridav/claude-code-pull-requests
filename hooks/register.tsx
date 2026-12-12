@@ -4,7 +4,8 @@ import type { Register } from 'claude-code'
 import type { Login } from '../types'
 import type { Io } from './prs'
 import type { Group } from './prs'
-import { checksMark, fetchPulls, groupPulls, isAzureProject, isHostName, logIn, plural, readLocalRepos, reference, shortName, stateMarks, tally, tokenPage } from './prs'
+import { checksMark, fetchPulls, groupPulls, isHostName, logIn, plural, readLocalRepos, reference, stateMarks, tokenPage } from './prs'
+import { pieces } from './ui'
 
 const PANE = 'pull-requests'
 const TITLE = 'Pull requests'
@@ -14,6 +15,7 @@ const pullsAtom = atom({ plugin: 'pull-requests', key: 'pulls' } as const, [], {
 const reposAtom = atom({ plugin: 'pull-requests', key: 'repos' } as const, [], { shape: 'repos-1' })
 const errorsAtom = atom({ plugin: 'pull-requests', key: 'errors' } as const, [])
 const foldedAtom = atom({ plugin: 'pull-requests', key: 'folded' } as const, [])
+const rootAtom = atom({ plugin: 'pull-requests', key: 'root' } as const, null)
 const loginsAtom = atom({ plugin: 'pull-requests', key: 'logins' } as const, [])
 const loggingInAtom = atom({ plugin: 'pull-requests', key: 'loggingIn' } as const, null)
 const loadingAtom = atom({ plugin: 'pull-requests', key: 'isLoading' } as const, false)
@@ -26,10 +28,6 @@ export const register: Register = (on, options) => {
       .map(host => host.trim().toLowerCase())
       .filter(isHostName),
   )
-  const azureProjects = String(options.azureProjects ?? '')
-    .split(',')
-    .map(project => project.trim())
-    .filter(isAzureProject)
   // Never more often than once a minute: every refresh calls the services' APIs.
   const refreshMs = Math.max(1, Number(options.refreshMinutes ?? 5)) * 60_000
 
@@ -53,8 +51,8 @@ export const register: Register = (on, options) => {
       (refreshing ??= (async () => {
         await update($, loadingAtom, () => true)
         try {
-          const repos = await readLocalRepos(local, await $.session.root())
-          const { pulls, errors, logins } = await fetchPulls(local, repos, gitlabHosts, azureProjects)
+          const repos = await readLocalRepos(local, (await read($, rootAtom)) ?? (await $.session.root()))
+          const { pulls, errors, logins } = await fetchPulls(local, repos, gitlabHosts)
           await update($, reposAtom, () => repos)
           await update($, pullsAtom, () => pulls)
           await update($, errorsAtom, () => errors)
@@ -69,6 +67,11 @@ export const register: Register = (on, options) => {
         refreshing = null
       }))
 
+    if (!(await read($, rootAtom))) {
+      // Fixed for the session: entering a worktree later moves the session's own root.
+      const start = await $.session.root()
+      await update($, rootAtom, () => start)
+    }
     await $.command.register({ name: 'prs', description: 'Show open pull requests from GitHub, GitLab and Azure DevOps in a pane' })
     void $.ui.open({ id: PANE, title: TITLE })
     void refreshNow().catch(() => 0)
@@ -88,16 +91,18 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Input, Link, Text } = $.ui.resolve(e)
+    const elements = $.ui.resolve(e)
+    const { Box, Button, Input, Link, Text } = elements
+    const { actions, block, header } = pieces(elements, e.surface)
     const pulls = await read($, pullsAtom)
-    const groups = groupPulls(pulls, await read($, reposAtom))
+    const repos = await read($, reposAtom)
+    const groups = groupPulls(pulls, repos)
     const errors = await read($, errorsAtom)
-    const folded = new Set(await read($, foldedAtom))
     const logins = await read($, loginsAtom)
     const loggingIn = await read($, loggingInAtom)
     const isLoading = await read($, loadingAtom)
     const checkedAt = await read($, checkedAtom)
-    const width = e.props.bodyColumns
+    const folded = await read($, foldedAtom)
 
     const refresh = async () => {
       if (!refreshNow) return
@@ -114,142 +119,120 @@ export const register: Register = (on, options) => {
       await update($, loggingInAtom, () => null)
       await refresh()
     }
-    const loginCard = (login: Login) => {
+    const loginBlock = (login: Login) => {
       const name = { github: 'GitHub', gitlab: `GitLab ${login.host}`, azure: `Azure DevOps ${login.host.split('/')[1]}` }[login.service]
       const isOpen = loggingIn === login.host
-      return (
-        <Box flexDirection="column" rowGap={1} marginTop={1} paddingX={1} borderStyle="round" borderColor="warning">
-          <Box justifyContent="space-between" alignItems="center" columnGap="sm">
-            <Text wrap="truncate">
-              <Text bold>{name}</Text>
-              <Text dimColor> not logged in</Text>
+      return block(null, [
+        <Box justifyContent="space-between" alignItems="center" columnGap="sm">
+          <Text wrap="truncate">
+            <Text weight="medium">{name}</Text>
+            <Text color="warning"> needs a login</Text>
+          </Text>
+          <Button
+            variant={isOpen ? 'secondary' : 'primary'}
+            key={`login:${login.host}`}
+            label={isOpen ? 'Cancel' : 'Log in'}
+            onPress={() => void update($, loggingInAtom, () => (isOpen ? null : login.host))}
+          />
+        </Box>,
+        isOpen && (
+          <Box flexDirection="column" rowGap="sm">
+            <Text>
+              <Link href={tokenPage(login)}>Make a token</Link>
+              <Text dimColor>{login.service === 'azure' ? ' with the Code (Read) scope' : ' with its scopes filled in'}, then paste it here.</Text>
             </Text>
-            <Button
-              variant="primary"
-              key={`login:${login.host}`}
-              label={isOpen ? 'Cancel' : 'Log in'}
-              onPress={() => void update($, loggingInAtom, () => (isOpen ? null : login.host))}
+            <Input
+              key={`token:${login.host}`}
+              placeholder="Paste the token"
+              submitLabel="log in"
+              autoFocus
+              onSubmit={token => void submitToken(login, token)}
             />
           </Box>
-          {isOpen && (
-            <Box flexDirection="column" rowGap={1}>
-              <Text>
-                <Link href={tokenPage(login)}>Make a token</Link>
-                <Text dimColor>
-                  {login.service === 'azure' ? ' with the Code (Read) scope' : ' with its scopes filled in'}, then paste it here.
-                </Text>
-              </Text>
-              <Input
-                key={`token:${login.host}`}
-                placeholder="Paste the token"
-                submitLabel="log in"
-                autoFocus
-                onSubmit={token => void submitToken(login, token)}
-              />
-            </Box>
-          )}
-        </Box>
-      )
+        ),
+      ])
     }
-    const toggle = (name: string) => () =>
-      void update($, foldedAtom, names => (names.includes(name) ? names.filter(one => one !== name) : [...names, name]))
 
-    const marks = (all: { text: string; color: string }[]) => all.map(mark => <Text color={mark.color}>{` ${mark.text}`}</Text>)
-
-    const row = (pull: Group['pulls'][number]) => {
+    const row = (pull: Group['pulls'][number], isLocal: boolean) => {
       const check = checksMark(pull)
-      const after = stateMarks(pull)
-      const ref = reference(pull)
-      const by = pull.isMine ? '' : ` @${pull.author}`
-      // Text in a Link doesn't truncate, so the title is cut to the room its card leaves.
-      const room = width - 7 - ref.length
+      // A session repo's block names it already.
+      const ref = isLocal ? reference(pull) : `${pull.repo.split('/').at(-1)} ${reference(pull)}`
+      // Text in a Link doesn't truncate, so the title is cut to what the block's edges, the check and the action leave.
+      const room = e.props.bodyColumns - 12
       const title = pull.title.length > room ? `${pull.title.slice(0, Math.max(room - 1, 8))}…` : pull.title
-      // Only the URL goes in the prompt: the title is someone else's words.
-      const review = () => void $.prompt.submit({ text: `Review this pull request: ${pull.url}`, asUser: true })
       return (
-        <Box flexDirection="column">
-          <Text wrap="truncate">
-            <Text bold color={check.color}>{`${check.text} `}</Text>
-            <Text dimColor>{`${ref} `}</Text>
-            <Link href={pull.url}>{title}</Link>
-          </Text>
-          <Box justifyContent="space-between" alignItems="center" columnGap="sm">
-            <Text wrap="truncate">
-              {' '}
-              {marks(after)}
-              <Text dimColor>{by}</Text>
-            </Text>
-            <Box columnGap="sm">
-              <Button variant="secondary" key={`review:${pull.url}`} label="Review" onPress={review} />
+        <Box justifyContent="space-between" alignItems="center" columnGap="sm">
+          <Box columnGap="sm" flexShrink={1}>
+            <Text color={check.color}>{check.text}</Text>
+            <Box flexDirection="column" flexShrink={1}>
+              <Text wrap="truncate" weight="medium">
+                <Link href={pull.url}>{title}</Link>
+              </Text>
+              <Text dimColor size="caption" wrap="truncate">
+                {ref}
+                {!pull.isMine && ` · ${pull.author}`}
+                {stateMarks(pull).map(mark => (
+                  <Text>
+                    {' · '}
+                    <Text color={mark.color}>{mark.text}</Text>
+                  </Text>
+                ))}
+              </Text>
             </Box>
           </Box>
+          {actions([
+            {
+              key: `review:${pull.url}`,
+              icon: 'eye',
+              label: 'Ask Claude to review',
+              word: 'review',
+              // Only the URL goes in the prompt: the title is someone else's words.
+              onPress: () => void $.prompt.submit({ text: `Review this pull request: ${pull.url}`, asUser: true }),
+            },
+          ])}
         </Box>
       )
     }
 
-    const group = (one: Group) => {
-      const isFolded = folded.has(one.name)
-      const marked = tally(one.pulls)
-      const count = `  ${one.pulls.length}`
-      // The card's border and padding take 4 columns, the fold arrow 2.
-      const room = width - 6 - count.length - marked.reduce((sum, mark) => sum + mark.text.length + 1, 0)
-      return (
-        <Box
-          flexDirection="column"
-          rowGap={1}
-          marginTop={1}
-          paddingX={1}
-          borderStyle="round"
-          borderColor={one.isLocal ? 'suggestion' : undefined}
-          borderDimColor={!one.isLocal}
-        >
-          <Box alignItems="center">
-            {/* A desktop draws a Button's label, not its children: the label is what shows. */}
-            <Button plain key={`fold:${one.name}`} label={`${isFolded ? '▸' : '▾'} ${shortName(one.name, room)}`} onPress={toggle(one.name)} />
-            <Text dimColor>{count}</Text>
-            {marks(marked)}
-          </Box>
-          {!isFolded && one.pulls.map(row)}
-        </Box>
-      )
-    }
+    const failing = pulls.filter(pull => pull.checks === 'failing').length
+    const reviewing = pulls.filter(pull => pull.isReviewing).length
+    const detail = [
+      failing > 0 && <Text color="error">{`${failing} failing`}</Text>,
+      reviewing > 0 && <Text color="suggestion">{`${reviewing} to review`}</Text>,
+      checkedAt && `Checked ${new Date(checkedAt).toTimeString().slice(0, 5)}`,
+    ]
+      .filter(Boolean)
+      .flatMap((part, at) => (at > 0 ? [' · ', part] : [part]))
+    // Said only when every service answered: a repo whose service didn't may well have some.
+    const quiet = errors.length + logins.length > 0 ? 0 : repos.filter(repo => repo.remotes.length > 0).length - groups.filter(one => one.isLocal).length
 
-    const section = (label: string, list: Group[]) =>
-      list.length > 0 && (
-        <Box flexDirection="column" marginTop={2}>
-          <Text dimColor bold>
-            {label}
-          </Text>
-          {list.map(group)}
-        </Box>
-      )
-
-    const time = checkedAt ? ` · ${checkedAt.slice(11, 16)} UTC` : ''
     return (
       <Box flexDirection="column">
-        <Box justifyContent="space-between" alignItems="center" columnGap="sm">
-          {isLoading ? (
-            <Text color="warning">Checking for pull requests…</Text>
-          ) : checkedAt ? (
-            <Text wrap="truncate">
-              <Text bold>{plural(pulls.length, 'open pull request')}</Text>
-              {marks(tally(pulls))}
-              <Text dimColor>{time}</Text>
-            </Text>
-          ) : (
-            <Text dimColor>Not checked yet</Text>
-          )}
-          <Button variant="secondary" key="refresh" hotkey="r" label="Refresh" dimColor={isLoading} onPress={() => void refresh()} />
-        </Box>
+        {header(isLoading ? 'Checking…' : checkedAt ? `${pulls.length} open` : 'Not checked yet', detail.length > 0 && detail, [
+          { key: 'refresh', icon: 'refresh', label: 'Refresh', word: 'refresh', hotkey: 'r', onPress: () => void refresh() },
+        ])}
         {errors.map(error => (
           <Text color="error" wrap="truncate">
             {`⚠ ${error}`}
           </Text>
         ))}
-        {logins.map(loginCard)}
-        {checkedAt && groups.length === 0 && <Text dimColor>No open pull requests.</Text>}
-        {section('IN THIS WORKSPACE', groups.filter(one => one.isLocal))}
-        {section('ELSEWHERE', groups.filter(one => !one.isLocal))}
+        {logins.map(loginBlock)}
+        {groups.map(one => {
+          const isFolded = folded.includes(one.name)
+          return block(`${one.name}${isFolded ? ` · ${one.pulls.length} open` : ''}`, one.pulls.map(pull => row(pull, one.isLocal)), {
+            key: one.name,
+            isFolded,
+            onToggle: () => void update($, foldedAtom, (was: string[]) => (isFolded ? was.filter(name => name !== one.name) : [...was, one.name])),
+          })
+        })}
+        {checkedAt && quiet > 0 && (
+          <Box marginTop="md">
+            <Text dimColor size="caption" wrap="truncate">
+              {groups.some(one => one.isLocal) ? `${plural(quiet, 'other repo')} here with none open` : 'No open pull requests in the repos here'}
+            </Text>
+          </Box>
+        )}
+        {checkedAt && repos.length === 0 && <Text dimColor>No git repos in or below this folder.</Text>}
       </Box>
     )
   })

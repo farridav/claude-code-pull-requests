@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { LocalRepo } from '../types'
 import { AZURE_DATA, GITHUB_DATA } from './fixtures'
-import { clean, dedupe, fetchPulls, isAzureProject, isLinkOn, githubQuery, gitlabQuery, groupPulls, parseAzure, parseGithub, parseGitlab, parseRemote, reference, serviceOf, isHostName, shortName, stateMarks, tally, tokenPage } from '../hooks/prs'
+import { clean, dedupe, fetchPulls, isLinkOn, githubQuery, gitlabQuery, groupPulls, parseAzure, parseGithub, parseGitlab, parseRemote, reference, serviceOf, isHostName, stateMarks, tokenPage } from '../hooks/prs'
 import type { Io } from '../hooks/prs'
 
 describe('remotes', () => {
@@ -43,9 +43,6 @@ describe('hosts', () => {
     expect(isHostName('git.example.co.uk:8443')).toBe(true)
     expect(isHostName('-x')).toBe(false)
     expect(isHostName('a b')).toBe(false)
-    expect(isAzureProject('acme/Ground Control')).toBe(true)
-    expect(isAzureProject('acme')).toBe(false)
-    expect(isAzureProject('acme/-x')).toBe(false)
   })
 
   test('titles lose control characters, escapes and bidi marks', () => {
@@ -62,10 +59,12 @@ describe('hosts', () => {
 })
 
 describe('GitHub', () => {
-  test('asks for yours and each repo in one query', () => {
-    const query = githubQuery(['upstream/pipelines'])
-    expect(query).toContain('authored: search')
-    expect(query).toContain('reviewing: search')
+  test('asks for yours under each owner and each repo in one query', () => {
+    const query = githubQuery(['upstream/pipelines', 'Upstream/docs', 'sam/pipelines'])
+    // One pair of searches per owner, whatever the case of its name.
+    expect(query).toContain('author:@me user:upstream ')
+    expect(query).toContain('review-requested:@me user:sam ')
+    expect(query.match(/author:@me/g)).toHaveLength(2)
     expect(query).toContain('r0: search(type: ISSUE, first: 5, query: "is:pr is:open archived:false repo:upstream/pipelines')
   })
 
@@ -137,7 +136,7 @@ describe('Azure DevOps', () => {
     run: async argv => (calls.push([...argv]), { ...answer(argv), isStdoutTruncated: false, isStderrTruncated: false }),
   })
 
-  test('asks az for yours and the repo, and a missing login becomes a Log in card', async () => {
+  test('asks az for yours and the repo, and a missing login becomes a Log in block', async () => {
     const calls: string[][] = []
     const io = fakeIo(calls, argv =>
       argv[0] === 'az'
@@ -152,33 +151,20 @@ describe('Azure DevOps', () => {
     expect(fetched.errors).toEqual([])
   })
 
-  test("without a remote there, az's default project and the setting's are still asked for yours", async () => {
+  test('asks only the services a repo here has a remote on', async () => {
     const calls: string[][] = []
-    const config = '[defaults]\norganization = https://dev.azure.com/acme\nproject = Ground Control\n'
-    const io = fakeIo(calls, argv => ({ exitCode: 0, stdout: argv[1] === 'devops' ? config : argv[0] === 'az' ? '[]' : '{"data":{}}', stderr: '' }))
-    await fetchPulls(io, [{ name: 'app', remotes: ['github.com/a/b'] }], new Set(), ['acme/Mobile'])
-    const asked = calls.filter(argv => argv[1] === 'repos').map(argv => argv.filter(arg => /^--(organization|project|creator|reviewer)=/.test(arg)))
-    expect(asked).toEqual([
-      ['--organization=https://dev.azure.com/acme', '--project=Ground Control', '--creator=me'],
-      ['--organization=https://dev.azure.com/acme', '--project=Ground Control', '--reviewer=me'],
-      ['--organization=https://dev.azure.com/acme', '--project=Mobile', '--creator=me'],
-      ['--organization=https://dev.azure.com/acme', '--project=Mobile', '--reviewer=me'],
-    ])
-  })
-
-  test('no default and no remote there, no az repos', async () => {
-    const calls: string[][] = []
-    const io = fakeIo(calls, argv => ({ exitCode: 0, stdout: argv[0] === 'az' ? '[defaults]\n' : '{"data":{}}', stderr: '' }))
-    await fetchPulls(io, [{ name: 'app', remotes: ['github.com/a/b'] }], new Set())
-    expect(calls.some(argv => argv[1] === 'repos')).toBe(false)
-  })
-})
-
-describe('names', () => {
-  test('a path nested in groups shows as its project, and a long one is cut', () => {
-    expect(shortName('acme/website', 20)).toBe('acme/website')
-    expect(shortName('web/teams/planning/dscoe/dscoe_core/app', 22)).toBe('app')
-    expect(shortName('web/teams/a-very-long-project-name', 12)).toBe('a-very-long…')
+    const io = fakeIo(calls, () => ({ exitCode: 0, stdout: '{"data":{}}', stderr: '' }))
+    const hosts = new Set(['gitlab.com'])
+    await fetchPulls(io, [{ name: 'app', remotes: ['github.com/a/b'] }], hosts)
+    expect(calls.map(argv => argv[0])).toEqual(['gh'])
+    calls.length = 0
+    await fetchPulls(io, [{ name: 'app', remotes: ['gitlab.com/group/app'] }], hosts)
+    expect(calls.map(argv => argv[0])).toEqual(['glab', 'glab'])
+    // gitlab.com refuses a query over 250 points, and each project costs 20.
+    calls.length = 0
+    await fetchPulls(io, Array.from({ length: 46 }, (_, at) => ({ name: `app${at}`, remotes: [`gitlab.com/group/app${at}`] })), hosts)
+    const asked = calls.map(argv => argv.join(' ').match(/project\(fullPath/g)?.length ?? 0)
+    expect(asked).toEqual([0, 8, 8, 8, 8, 8, 6])
   })
 })
 
@@ -195,21 +181,32 @@ describe('logins', () => {
 })
 
 describe('grouping', () => {
-  test('groups by session repo, matching forks, then yours elsewhere', () => {
+  test("leaves out yours in repos whose owner has none here", async () => {
+    const list = (fullPath: string, iid: string) => ({
+      iid, title: fullPath, webUrl: `https://gitlab.com/${fullPath}/-/merge_requests/${iid}`, draft: false, updatedAt: '2026-11-01T00:00:00Z',
+      approved: false, conflicts: false, author: { username: 'sam' }, project: { fullPath }, sourceProject: null, headPipeline: null,
+    })
+    const data = { currentUser: { authored: { nodes: [list('acme/tools/cli', '1'), list('other/app', '2')] }, reviewing: { nodes: [] } } }
+    const io: Io = {
+      list: async () => [],
+      readFile: async () => '',
+      run: async () => ({ exitCode: 0, stdout: JSON.stringify({ data }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false }),
+    }
+    const { pulls } = await fetchPulls(io, [{ name: 'app', remotes: ['gitlab.com/Acme/backend/api'] }], new Set(['gitlab.com']))
+    expect(pulls.map(pull => pull.repo)).toEqual(['acme/tools/cli'])
+  })
+
+  test("groups by session repo, matching forks, then yours in the owner's other repos", () => {
     const repos: LocalRepo[] = [{ name: 'pipelines', remotes: ['github.com/sam/pipelines', 'github.com/upstream/pipelines'] }]
     const groups = groupPulls(parseGithub(GITHUB_DATA), repos)
     expect(groups.map(group => [group.name, group.pulls.map(pull => pull.number)])).toEqual([
       ['pipelines', [14648, 12]],
-      ['acme/website', [53]],
+      ['Also in sam', [53]],
     ])
-  })
-
-  test('a header tallies checks, leaving out PRs with none', () => {
-    expect(tally(parseGithub(GITHUB_DATA)).map(mark => mark.text)).toEqual(['✗1', '●1'])
   })
 
   test('marks read without colour', () => {
     const [, draft] = parseGithub(GITHUB_DATA)
-    expect(stateMarks(draft!).map(mark => mark.text)).toEqual(['draft', '✔ approved', '⚠ conflicts'])
+    expect(stateMarks(draft!).map(mark => mark.text)).toEqual(['Draft', 'Approved', 'Conflicts'])
   })
 })

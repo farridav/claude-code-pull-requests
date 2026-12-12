@@ -17,6 +17,7 @@ const TREE: Record<string, FsEntry[]> = {
 const REMOTES = [
   'sam\tgit@github.com:sam/pipelines.git (fetch)',
   'origin\tgit@github.com:upstream/pipelines.git (fetch)',
+  'lab\tgit@gitlab.com:sam/pipelines.git (fetch)',
 ].join('\n')
 
 /** Stands in for the engine: one repo under /ws, gh answering with the fixture, glab not logged in. */
@@ -61,27 +62,30 @@ describe('register', () => {
     })
     expect(listed.text).toBe('3 open pull requests in the pane; 1 service needs a login.')
 
-    // One gh call, one glab call for gitlab.com, git only on the repo found.
+    // One gh call, glab asked only of gitlab.com, git only on the repo found.
     expect(calls.filter(argv => argv[0] === 'git').map(argv => argv[2])).toEqual(['/ws/pipelines'])
     expect(calls.filter(argv => argv[0] === 'glab').at(-1)).toContain('gitlab.com')
 
     for (const surface of ['terminal', 'desktop'] as const) {
       const pane = await $.ui.mount({ ...PANE, surface })
-      expect(await pane.find({ type: 'Button', text: /^▾ pipelines$/ })).toBeDefined()
-      expect(await pane.find({ type: 'Text', text: /^ELSEWHERE$/ })).toBeDefined()
-      expect(await pane.find({ type: 'Button', text: /^▾ acme\/website$/ })).toBeDefined()
-      expect(await pane.find({ type: 'Text', text: /#14648 .*Pause tasks for debugging/ })).toBeDefined()
-      expect(await pane.find({ type: 'Text', text: /✎ changes @robin/ })).toBeDefined()
+      expect(await pane.find({ type: 'Text', text: /^pipelines$/ })).toBeDefined()
+      expect(await pane.find({ type: 'Text', text: /^Also in sam$/ })).toBeDefined()
+      expect(await pane.find({ type: 'Text', text: /Pause tasks for debugging/ })).toBeDefined()
+      expect(await pane.find({ type: 'Text', text: /^#14648 · robin · Changes requested$/ })).toBeDefined()
+      expect(await pane.find({ type: 'Text', text: /^website #53$/ })).toBeDefined()
+      expect((await pane.find({ type: 'Button', key: 'review:https://github.com/sam/website/pull/53' }))?.props.label).toBe(
+        surface === 'desktop' ? 'Ask Claude to review' : 'review',
+      )
       expect(await pane.find({ type: 'Text', text: /^GitLab gitlab.com$/ })).toBeDefined()
       await pane.unmount()
     }
 
     const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
     await pane.press({ key: 'fold:pipelines' })
-    expect(await pane.find({ type: 'Button', text: /^▸ pipelines$/ })).toBeDefined()
-    expect(await pane.find({ type: 'Text', text: /#14648/ })).toBeUndefined()
+    expect(await pane.find({ type: 'Text', text: /^pipelines · 2 open$/ })).toBeDefined()
+    expect(await pane.find({ type: 'Text', text: /Pause tasks/ })).toBeUndefined()
     await pane.press({ key: 'fold:pipelines' })
-    expect(await pane.find({ type: 'Text', text: /#14648/ })).toBeDefined()
+    expect(await pane.find({ type: 'Text', text: /Pause tasks/ })).toBeDefined()
     await pane.press({ key: 'refresh' })
     expect(toasts).toEqual(['Found 3 open pull requests'])
     await pane.unmount()
@@ -113,7 +117,7 @@ describe('register', () => {
     expect(calls).toContainEqual(['glab', 'auth', 'login', '--hostname', 'gitlab.com', '--stdin'])
     expect(stdins).toEqual(['glpat-secret'])
     // Refreshed after: the token went nowhere but stdin.
-    expect(calls.filter(argv => argv[0] === 'glab' && argv[1] === 'api')).toHaveLength(2)
+    expect(calls.filter(argv => argv[0] === 'glab' && argv[1] === 'api')).toHaveLength(4)
     expect(calls.flat().join(' ')).not.toContain('glpat-secret')
     await pane.unmount()
   })

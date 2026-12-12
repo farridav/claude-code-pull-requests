@@ -1,7 +1,7 @@
 {
   "name": "pull-requests",
   "version": "0.1.1",
-  "description": "Open pull requests from GitHub, GitLab and Azure DevOps in a pane beside the chat: the session's own repos first, then yours elsewhere, each with its checks, review and draft state, a Review button that asks Claude to review it, and Log in for a service that needs it",
+  "description": "Open pull requests from GitHub, GitLab and Azure DevOps in a pane beside the chat: the repos in or below the session's folder, then yours in the rest of their organisations, each with its checks, review and draft state, a Review button that asks Claude to review it, and Log in for a service that needs it",
   "author": {
     "name": "farridav"
   },
@@ -24,13 +24,6 @@
       "title": "GitLab hosts",
       "description": "Comma-separated GitLab hosts to ask (each needs glab auth login). Only these are asked, never a host a repo's remote names on its own",
       "default": "gitlab.com",
-      "required": false
-    },
-    "azureProjects": {
-      "type": "string",
-      "title": "Azure DevOps projects",
-      "description": "Comma-separated org/project pairs to ask for your pull requests, on top of az's default project and those your repos are in",
-      "default": "",
       "required": false
     },
     "refreshMinutes": {

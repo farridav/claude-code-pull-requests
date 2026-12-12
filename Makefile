@@ -1,6 +1,6 @@
 # The Claude Code release the checks run on. Bump it when a new release
 # changes the mod API, after `make check test` pass locally on that release.
-CLAUDE_CODE_VERSION ?= 2.1.317
+CLAUDE_CODE_VERSION ?= 2.1.345
 PLUGIN := pull-requests
 
 .PHONY: help deps check test typecheck package
@@ -19,7 +19,7 @@ test: ## Run the tests in tests/ against the engine
 
 typecheck: ## Type-check; needs the types Claude Code writes into .claude-plugin/types/ when it loads the mod
 	@test -d .claude-plugin/types || (echo "Run 'claude --plugin-dir .' once so Claude Code writes .claude-plugin/types/" && exit 1)
-	npx --yes --package typescript@5.6 tsc -p .
+	npx --yes --package typescript@5.9 tsc -p .
 
 package: ## Zip the mod as dist/pull-requests-v<version>.plugin
 	@mkdir -p dist
