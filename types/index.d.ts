@@ -42,8 +42,10 @@ declare module 'claude-code' {
       repos: Shaped<LocalRepo[]>
       /** One line per service that could not be read (`GitLab gitlab.com: not logged in`). */
       errors: string[]
-      /** The projects folded shut in the pane, by name. */
+      /** The blocks folded shut in the pane, by name. */
       folded: string[]
+      /** The folder the session started in: the repos in or below it decide what the pane shows. */
+      root: string | null
       /** The services that need a login, each drawn with a Log in button. */
       logins: Login[]
       /** The host whose token box is open, or null. */

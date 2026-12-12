@@ -1,16 +1,16 @@
 /** Trimmed from a real `gh api graphql` response to githubQuery. */
 export const GITHUB_DATA = {
-  authored: {
+  authored0: {
     nodes: [
       {
         number: 53,
         title: 'Add a cancellation page',
-        url: 'https://github.com/acme/website/pull/53',
+        url: 'https://github.com/sam/website/pull/53',
         isDraft: false,
         updatedAt: '2026-11-05T21:14:42Z',
         author: { login: 'sam' },
-        repository: { nameWithOwner: 'acme/website' },
-        headRepository: { nameWithOwner: 'acme/website' },
+        repository: { nameWithOwner: 'sam/website' },
+        headRepository: { nameWithOwner: 'sam/website' },
         reviewDecision: null,
         mergeable: 'MERGEABLE',
         commits: { nodes: [{ commit: { statusCheckRollup: { state: 'FAILURE' } } }] },
@@ -30,7 +30,7 @@ export const GITHUB_DATA = {
       },
     ],
   },
-  reviewing: { nodes: [{}] },
+  reviewing0: { nodes: [{}] },
   r0: {
     nodes: [
       {

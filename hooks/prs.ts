@@ -139,11 +139,6 @@ export function serviceOf(host: string, gitlabHosts: ReadonlySet<string>): PullR
   return gitlabHosts.has(host) ? 'gitlab' : null
 }
 
-/** An `org/project` from the azureProjects setting, as Azure DevOps allows them to be named. */
-export function isAzureProject(value: string): boolean {
-  return /^[\w.-]+\/\w[\w .~-]*$/.test(value)
-}
-
 /** A host name as DNS spells it, so a setting can't pass glab a flag (`-x`) or anything else. */
 export function isHostName(host: string): boolean {
   return /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d+)?$/.test(host)
@@ -160,6 +155,14 @@ export function clean(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, '')
 }
 
+/** The GitHub owner, GitLab top-level group or Azure DevOps organisation a path starts with. */
+const ownerOf = (path: string) => path.split('/')[0] ?? ''
+
+/** Who a repo belongs to, as `host/owner`, whatever the case of its name. */
+export function ownerKey(host: string, path: string): string {
+  return `${host}/${ownerOf(path)}`.toLowerCase()
+}
+
 function split(remote: string): { host: string; path: string } {
   const cut = remote.indexOf('/')
   return { host: remote.slice(0, cut), path: remote.slice(cut + 1) }
@@ -173,13 +176,16 @@ const GITHUB_FIELDS = `fragment pr on PullRequest {
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
 }`
 
-/** One request: your authored and review-requested PRs, and each workspace repo's latest. */
+/** One request: your authored and review-requested PRs under each workspace repo's owner, and each workspace repo's latest. */
 export function githubQuery(repoPaths: readonly string[]): string {
   const search = (alias: string, query: string, first: number) =>
     `${alias}: search(type: ISSUE, first: ${first}, query: ${JSON.stringify(`is:pr is:open archived:false ${query} sort:updated-desc`)}) { nodes { ...pr } }`
+  const owners = [...new Set(repoPaths.map(path => ownerOf(path).toLowerCase()))]
   const aliases = [
-    search('authored', 'author:@me', MINE_LIMIT),
-    search('reviewing', 'review-requested:@me', MINE_LIMIT),
+    ...owners.flatMap((owner, index) => [
+      search(`authored${index}`, `author:@me user:${owner}`, MINE_LIMIT),
+      search(`reviewing${index}`, `review-requested:@me user:${owner}`, MINE_LIMIT),
+    ]),
     ...repoPaths.map((path, index) => search(`r${index}`, `repo:${path}`, REPO_LIMIT)),
   ]
   return `${GITHUB_FIELDS}\nquery {\n  ${aliases.join('\n  ')}\n}`
@@ -229,8 +235,8 @@ export function parseGithub(data: Record<string, { nodes: (GithubNode | Record<s
         checks: state ? (GITHUB_CHECKS[state] ?? 'other') : null,
         review: node.reviewDecision === 'APPROVED' ? 'approved' : node.reviewDecision === 'CHANGES_REQUESTED' ? 'changes' : null,
         hasConflicts: node.mergeable === 'CONFLICTING',
-        isMine: alias === 'authored',
-        isReviewing: alias === 'reviewing',
+        isMine: alias.startsWith('authored'),
+        isReviewing: alias.startsWith('reviewing'),
         updatedAt: node.updatedAt,
       })
     }
@@ -246,7 +252,11 @@ const GITLAB_FIELDS = `fragment mr on MergeRequest {
   headPipeline { status }
 }`
 
-export function gitlabQuery(projectPaths: readonly string[]): string {
+/** How many projects one GitLab request asks for: each costs 20 points, and gitlab.com refuses a query over 250. */
+const GITLAB_PATHS_PER_QUERY = 8
+
+/** Yours and those awaiting your review, or with paths, those projects' latest: together they cost more than GitLab allows. */
+export function gitlabQuery(projectPaths: readonly string[] = []): string {
   const list = `(state: opened, sort: UPDATED_DESC, first: %n) { nodes { ...mr } }`
   const projects = projectPaths.map(
     (path, index) => `p${index}: project(fullPath: ${JSON.stringify(path)}) { mergeRequests${list.replace('%n', String(REPO_LIMIT))} }`,
@@ -255,7 +265,7 @@ export function gitlabQuery(projectPaths: readonly string[]): string {
     authored: authoredMergeRequests${list.replace('%n', String(MINE_LIMIT))}
     reviewing: reviewRequestedMergeRequests${list.replace('%n', String(MINE_LIMIT))}
   }`
-  return `${GITLAB_FIELDS}\nquery {\n  ${[mine, ...projects].join('\n  ')}\n}`
+  return `${GITLAB_FIELDS}\nquery {\n  ${(projects.length > 0 ? projects : [mine]).join('\n  ')}\n}`
 }
 
 type GitlabNode = {
@@ -372,41 +382,21 @@ export function parseAzure(org: string, alias: string, nodes: readonly AzureNode
 }
 
 /**
- * The organisation and project `az devops configure` set as defaults, as
- * `org/project`: what a bare `az repos pr list` asks. Null when there are none,
- * or no az.
- */
-export async function azureDefault(io: Io): Promise<string | null> {
-  const ran = await io
-    .run(['az', 'devops', 'configure', '--list', '--only-show-errors'], { env: CLI_ENV, timeoutMs: 30_000 })
-    .catch(() => ({ exitCode: 1, stdout: '' }))
-  if (ran.exitCode !== 0) return null
-  const org = /^organization\s*=\s*https:\/\/(?:dev\.azure\.com\/([\w.-]+)|([\w-]+)\.visualstudio\.com)\/?\s*$/m.exec(ran.stdout)
-  const project = /^project\s*=\s*([\w.~-][\w .~-]*?)\s*$/m.exec(ran.stdout)
-  const name = org?.[1] ?? org?.[2]
-  return name && project?.[1] ? `${name}/${project[1]}` : null
-}
-
-/**
  * Open PRs from Azure DevOps through `az`: yours and those awaiting your
- * review in az's default project, the projects in the setting and each project
- * the remotes name, and each repo's latest. `az` asks one project at a time, so PRs in other projects
- * aren't covered.
+ * review in each project the remotes name, and each repo's latest. `az` asks
+ * one project at a time, so an organisation's other projects aren't covered.
  */
-async function fetchAzure(io: Io, paths: readonly string[], extraProjects: readonly string[]): Promise<Fetched> {
+async function fetchAzure(io: Io, paths: readonly string[]): Promise<Fetched> {
   const asks: { org: string; alias: string; argv: string[] }[] = []
   const projects = new Set<string>()
-  const fallback = await azureDefault(io)
-  // `org/project/` with no repo: a project asked for yours alone.
-  const wholeProjects = [...(fallback ? [fallback] : []), ...extraProjects].map(project => `${project}/`)
-  for (const path of [...paths, ...wholeProjects]) {
+  for (const path of paths) {
     const [org = '', project = '', repo = ''] = path.split('/')
     if (!projects.has(`${org}/${project}`)) {
       projects.add(`${org}/${project}`)
       asks.push({ org, alias: 'authored', argv: azureList(org, project, '--creator=me', MINE_LIMIT) })
       asks.push({ org, alias: 'reviewing', argv: azureList(org, project, '--reviewer=me', MINE_LIMIT) })
     }
-    if (repo) asks.push({ org, alias: 'repo', argv: azureList(org, project, `--repository=${repo}`, REPO_LIMIT) })
+    asks.push({ org, alias: 'repo', argv: azureList(org, project, `--repository=${repo}`, REPO_LIMIT) })
   }
   const results = await mapLimit(asks, AZ_CONCURRENCY, async ({ org, alias, argv }) => {
     const ran = await io
@@ -458,45 +448,49 @@ async function graphql(io: Io, argv: string[]): Promise<{ data: Record<string, u
 }
 
 /**
- * Every open PR worth showing: one gh request for GitHub, one glab request
- * per GitLab host, from the configured hosts and those in the repos' remotes,
- * and az requests for the repos on Azure DevOps.
+ * Every open PR worth showing: each repo's latest, and yours from any repo
+ * with the same owner. One gh request, a few glab requests per GitLab host and az
+ * requests, each only when a repo's remote is there.
  */
 export async function fetchPulls(
   io: Io,
   repos: readonly LocalRepo[],
   gitlabHosts: ReadonlySet<string>,
-  azureProjects: readonly string[] = [],
 ): Promise<Fetched> {
   const remotes = [...new Set(repos.flatMap(repo => repo.remotes))].map(split)
   const githubPaths = remotes.filter(one => serviceOf(one.host, gitlabHosts) === 'github').map(one => one.path)
-  const gitlabByHost = new Map<string, string[]>([...gitlabHosts].map(host => [host, []]))
+  const gitlabByHost = new Map<string, string[]>()
   for (const one of remotes) {
     if (serviceOf(one.host, gitlabHosts) === 'gitlab') gitlabByHost.set(one.host, [...(gitlabByHost.get(one.host) ?? []), one.path])
   }
   const azurePaths = remotes.filter(one => one.host === 'dev.azure.com').map(one => one.path)
 
-  const github = graphql(io, ['gh', 'api', 'graphql', '-f', `query=${githubQuery(githubPaths.slice(0, MAX_PATHS_PER_HOST))}`]).then(({ data, error }) => ({
+  const github = githubPaths.length === 0 ? [] : [graphql(io, ['gh', 'api', 'graphql', '-f', `query=${githubQuery(githubPaths.slice(0, MAX_PATHS_PER_HOST))}`]).then(({ data, error }) => ({
     pulls: data ? parseGithub(data as Parameters<typeof parseGithub>[0]).filter(pull => isLinkOn(pull.url, 'github.com')) : [],
     ...(error && /gh auth login|401|bad credentials|unauthori[sz]ed/i.test(error)
       ? { error: null, login: { service: 'github', host: 'github.com' } satisfies Login }
       : { error: error && `GitHub: ${error}`, login: null }),
-  }))
-  const gitlab = [...gitlabByHost].map(([host, paths]) =>
-    graphql(io, ['glab', 'api', 'graphql', '--hostname', host, '-f', `query=${gitlabQuery(paths.slice(0, MAX_PATHS_PER_HOST))}`]).then(({ data, error }) => {
-      // GitLab answers an anonymous query too, with no current user.
-      const isAnonymous = data !== null && data.currentUser === null
-      const isLoggedOut = isAnonymous || Boolean(error && /401|unauthori[sz]ed/i.test(error))
-      return {
-        pulls: data ? parseGitlab(host, data as Parameters<typeof parseGitlab>[1]).filter(pull => isLinkOn(pull.url, host)) : [],
-        error: !isLoggedOut && error ? `GitLab ${host}: ${error}` : null,
-        login: isLoggedOut ? ({ service: 'gitlab', host } satisfies Login) : null,
-      }
-    }),
-  )
-  const [results, azure] = await Promise.all([Promise.all([github, ...gitlab]), fetchAzure(io, azurePaths.slice(0, MAX_PATHS_PER_HOST), azureProjects)])
+  }))]
+  const gitlab = [...gitlabByHost].map(async ([host, paths]) => {
+    const queries = [gitlabQuery()]
+    for (let at = 0; at < paths.length; at += GITLAB_PATHS_PER_QUERY) queries.push(gitlabQuery(paths.slice(at, at + GITLAB_PATHS_PER_QUERY)))
+    const answers = await Promise.all(queries.map(query => graphql(io, ['glab', 'api', 'graphql', '--hostname', host, '-f', `query=${query}`])))
+    const errors = answers.flatMap(answer => answer.error ?? [])
+    // GitLab answers an anonymous query too, with no current user.
+    const isLoggedOut = answers[0]?.data?.currentUser === null || errors.some(error => /401|unauthori[sz]ed/i.test(error))
+    return {
+      pulls: answers
+        .flatMap(({ data }) => (data ? parseGitlab(host, data as Parameters<typeof parseGitlab>[1]) : []))
+        .filter(pull => isLinkOn(pull.url, host)),
+      error: !isLoggedOut && errors[0] ? `GitLab ${host}: ${errors[0]}` : null,
+      login: isLoggedOut ? ({ service: 'gitlab', host } satisfies Login) : null,
+    }
+  })
+  const [results, azure] = await Promise.all([Promise.all([...github, ...gitlab]), fetchAzure(io, azurePaths.slice(0, MAX_PATHS_PER_HOST))])
+  // GitLab answers with yours from every group, so those outside the repos' own are left out here.
+  const owners = new Set(remotes.map(one => ownerKey(one.host, one.path)))
   return {
-    pulls: dedupe([...results.flatMap(result => result.pulls), ...azure.pulls]),
+    pulls: dedupe([...results.flatMap(result => result.pulls), ...azure.pulls]).filter(pull => owners.has(ownerKey(pull.host, pull.repo))),
     errors: [...results.map(result => result.error).filter((error): error is string => Boolean(error)), ...azure.errors],
     logins: [...results.flatMap(result => (result.login ? [result.login] : [])), ...azure.logins],
   }
@@ -537,14 +531,14 @@ export function dedupe(pulls: readonly PullRequest[]): PullRequest[] {
 
 // ---------------------------------------------------------------- drawing
 
-/** A project in the pane: a session repo (`isLocal`), or a repo elsewhere with PRs of yours. */
+/** A block in the pane: a session repo (`isLocal`), or the rest of an owner's repos with PRs of yours. */
 export type Group = { name: string; isLocal: boolean; pulls: PullRequest[] }
 
 /**
  * The pane's groups: each session repo with open PRs, matched on the PR's
- * repo or the fork it comes from against any of the repo's remotes, then each
- * other repo with PRs of yours. Newest first within each; the other repos by
- * their newest PR.
+ * repo or the fork it comes from against any of the repo's remotes, then one
+ * for each owner with PRs of yours in repos that aren't here. Newest first
+ * within each; the owners by their newest PR.
  */
 export function groupPulls(pulls: readonly PullRequest[], repos: readonly LocalRepo[]): Group[] {
   const newest = (a: PullRequest, b: PullRequest) => b.updatedAt.localeCompare(a.updatedAt)
@@ -560,9 +554,12 @@ export function groupPulls(pulls: readonly PullRequest[], repos: readonly LocalR
   }
   const elsewhere = new Map<string, PullRequest[]>()
   for (const pull of [...pulls].sort(newest)) {
-    if (!placed.has(pull.url)) elsewhere.set(pull.repo, [...(elsewhere.get(pull.repo) ?? []), pull])
+    if (!placed.has(pull.url)) {
+      const owner = ownerOf(pull.repo)
+      elsewhere.set(owner, [...(elsewhere.get(owner) ?? []), pull])
+    }
   }
-  for (const [name, rest] of elsewhere) groups.push({ name, isLocal: false, pulls: rest })
+  for (const [owner, rest] of elsewhere) groups.push({ name: `Also in ${owner}`, isLocal: false, pulls: rest })
   return groups
 }
 
@@ -585,39 +582,20 @@ export function checksMark(pull: PullRequest): Mark {
   }
 }
 
-/** The markers after the title, each its own symbol so it reads without colour. */
+/** A PR's state in words, beneath its title. */
 export function stateMarks(pull: PullRequest): Mark[] {
   const out: Mark[] = []
-  if (pull.isDraft) out.push({ text: 'draft', color: 'inactive' })
-  if (pull.review === 'approved') out.push({ text: '✔ approved', color: 'success' })
-  if (pull.review === 'changes') out.push({ text: '✎ changes', color: 'error' })
-  if (pull.hasConflicts) out.push({ text: '⚠ conflicts', color: 'warning' })
-  if (pull.isReviewing) out.push({ text: '◎ review', color: 'suggestion' })
+  if (pull.isDraft) out.push({ text: 'Draft', color: 'inactive' })
+  if (pull.review === 'approved') out.push({ text: 'Approved', color: 'success' })
+  if (pull.review === 'changes') out.push({ text: 'Changes requested', color: 'warning' })
+  if (pull.hasConflicts) out.push({ text: 'Conflicts', color: 'error' })
+  if (pull.isReviewing) out.push({ text: 'Your review', color: 'suggestion' })
   return out
 }
 
 /** `#12` on GitHub, `!12` on GitLab and Azure DevOps. */
 export function reference(pull: PullRequest): string {
   return `${pull.service === 'github' ? '#' : '!'}${pull.number}`
-}
-
-/** How many PRs have each checks state, for a group's header: `✓3 ✗1`. */
-export function tally(pulls: readonly PullRequest[]): Mark[] {
-  const counts = new Map<string, Mark & { count: number }>()
-  for (const pull of pulls) {
-    const mark = checksMark(pull)
-    if (mark.text === ' ') continue
-    const seen = counts.get(mark.text)
-    counts.set(mark.text, { ...mark, count: (seen?.count ?? 0) + 1 })
-  }
-  return [...counts.values()].map(({ text, color, count }) => ({ text: `${text}${count}`, color }))
-}
-
-/** A repo's name fitted to `room`: a GitLab path nested in groups shows as its project alone. */
-export function shortName(name: string, room: number): string {
-  const parts = name.split('/')
-  const one = parts.length > 2 ? (parts.at(-1) ?? name) : name
-  return one.length > room ? `${one.slice(0, Math.max(room - 1, 1))}…` : one
 }
 
 export function plural(count: number, noun: string): string {
