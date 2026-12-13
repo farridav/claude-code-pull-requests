@@ -1,6 +1,6 @@
 {
   "name": "pull-requests",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Open pull requests from GitHub, GitLab and Azure DevOps in a pane beside the chat: the repos in or below the session's folder, then yours in the rest of their organisations, each with its checks, review and draft state, a Review button that asks Claude to review it, and Log in for a service that needs it",
   "author": {
     "name": "farridav"
