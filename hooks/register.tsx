@@ -4,17 +4,18 @@ import type { Register } from 'claude-code'
 import type { Login } from '../types'
 import type { Io } from './prs'
 import type { Group } from './prs'
-import { checksMark, fetchPulls, groupPulls, isHostName, logIn, plural, readLocalRepos, reference, stateMarks, tokenPage } from './prs'
+import { checksMark, fetchPulls, groupPulls, isForMe, isHostName, logIn, plural, readLocalRepos, reference, stateMarks, tokenPage } from './prs'
 import { pieces } from './ui'
 
 const PANE = 'pull-requests'
 const TITLE = 'Pull requests'
 
 // Bump a shape tag when its type changes: it declines what an older version stored.
-const pullsAtom = atom({ plugin: 'pull-requests', key: 'pulls' } as const, [], { shape: 'pulls-1' })
+const pullsAtom = atom({ plugin: 'pull-requests', key: 'pulls' } as const, [], { shape: 'pulls-2' })
 const reposAtom = atom({ plugin: 'pull-requests', key: 'repos' } as const, [], { shape: 'repos-1' })
 const errorsAtom = atom({ plugin: 'pull-requests', key: 'errors' } as const, [])
 const foldedAtom = atom({ plugin: 'pull-requests', key: 'folded' } as const, [])
+const mineOnlyAtom = atom({ plugin: 'pull-requests', key: 'isMineOnly' } as const, false)
 const rootAtom = atom({ plugin: 'pull-requests', key: 'root' } as const, null)
 const loginsAtom = atom({ plugin: 'pull-requests', key: 'logins' } as const, [])
 const loggingInAtom = atom({ plugin: 'pull-requests', key: 'loggingIn' } as const, null)
@@ -94,7 +95,9 @@ export const register: Register = (on, options) => {
     const elements = $.ui.resolve(e)
     const { Box, Button, Input, Link, Text } = elements
     const { actions, block, header } = pieces(elements, e.surface)
-    const pulls = await read($, pullsAtom)
+    const all = await read($, pullsAtom)
+    const isMineOnly = await read($, mineOnlyAtom)
+    const pulls = isMineOnly ? all.filter(isForMe) : all
     const repos = await read($, reposAtom)
     const groups = groupPulls(pulls, repos)
     const errors = await read($, errorsAtom)
@@ -203,12 +206,21 @@ export const register: Register = (on, options) => {
     ]
       .filter(Boolean)
       .flatMap((part, at) => (at > 0 ? [' · ', part] : [part]))
-    // Said only when every service answered: a repo whose service didn't may well have some.
-    const quiet = errors.length + logins.length > 0 ? 0 : repos.filter(repo => repo.remotes.length > 0).length - groups.filter(one => one.isLocal).length
+    // Only then can the pane say there are none: a repo whose service didn't answer may well have some.
+    const hasEveryAnswer = errors.length + logins.length === 0
+    const quiet = isMineOnly || !hasEveryAnswer ? 0 : repos.filter(repo => repo.remotes.length > 0).length - groups.filter(one => one.isLocal).length
 
     return (
       <Box flexDirection="column">
-        {header(isLoading ? 'Checking…' : checkedAt ? `${pulls.length} open` : 'Not checked yet', detail.length > 0 && detail, [
+        {header(isLoading ? 'Checking…' : checkedAt ? `${isMineOnly ? 'Mine: ' : ''}${pulls.length} open` : 'Not checked yet', detail.length > 0 && detail, [
+          {
+            key: 'mine',
+            icon: isMineOnly ? 'users' : 'user',
+            label: isMineOnly ? "Show everyone's" : 'Show only mine: written by, assigned to or awaiting review from me',
+            word: isMineOnly ? 'everyone' : 'mine',
+            hotkey: 'm',
+            onPress: () => void update($, mineOnlyAtom, () => !isMineOnly),
+          },
           { key: 'refresh', icon: 'refresh', label: 'Refresh', word: 'refresh', hotkey: 'r', onPress: () => void refresh() },
         ])}
         {errors.map(error => (
@@ -231,6 +243,9 @@ export const register: Register = (on, options) => {
               {groups.some(one => one.isLocal) ? `${plural(quiet, 'other repo')} here with none open` : 'No open pull requests in the repos here'}
             </Text>
           </Box>
+        )}
+        {checkedAt && isMineOnly && pulls.length === 0 && hasEveryAnswer && repos.length > 0 && (
+          <Text dimColor>None written by you, assigned to you or awaiting your review.</Text>
         )}
         {checkedAt && repos.length === 0 && <Text dimColor>No git repos in or below this folder.</Text>}
       </Box>

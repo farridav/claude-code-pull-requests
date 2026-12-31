@@ -176,7 +176,7 @@ const GITHUB_FIELDS = `fragment pr on PullRequest {
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
 }`
 
-/** One request: your authored and review-requested PRs under each workspace repo's owner, and each workspace repo's latest. */
+/** One request: your authored, review-requested and assigned PRs under each workspace repo's owner, and each workspace repo's latest. */
 export function githubQuery(repoPaths: readonly string[]): string {
   const search = (alias: string, query: string, first: number) =>
     `${alias}: search(type: ISSUE, first: ${first}, query: ${JSON.stringify(`is:pr is:open archived:false ${query} sort:updated-desc`)}) { nodes { ...pr } }`
@@ -185,6 +185,7 @@ export function githubQuery(repoPaths: readonly string[]): string {
     ...owners.flatMap((owner, index) => [
       search(`authored${index}`, `author:@me user:${owner}`, MINE_LIMIT),
       search(`reviewing${index}`, `review-requested:@me user:${owner}`, MINE_LIMIT),
+      search(`assigned${index}`, `assignee:@me user:${owner}`, MINE_LIMIT),
     ]),
     ...repoPaths.map((path, index) => search(`r${index}`, `repo:${path}`, REPO_LIMIT)),
   ]
@@ -237,6 +238,7 @@ export function parseGithub(data: Record<string, { nodes: (GithubNode | Record<s
         hasConflicts: node.mergeable === 'CONFLICTING',
         isMine: alias.startsWith('authored'),
         isReviewing: alias.startsWith('reviewing'),
+        isAssigned: alias.startsWith('assigned'),
         updatedAt: node.updatedAt,
       })
     }
@@ -255,7 +257,7 @@ const GITLAB_FIELDS = `fragment mr on MergeRequest {
 /** How many projects one GitLab request asks for: each costs 20 points, and gitlab.com refuses a query over 250. */
 const GITLAB_PATHS_PER_QUERY = 8
 
-/** Yours and those awaiting your review, or with paths, those projects' latest: together they cost more than GitLab allows. */
+/** Yours, those awaiting your review and those assigned to you, or with paths, those projects' latest: together they cost more than GitLab allows. */
 export function gitlabQuery(projectPaths: readonly string[] = []): string {
   const list = `(state: opened, sort: UPDATED_DESC, first: %n) { nodes { ...mr } }`
   const projects = projectPaths.map(
@@ -264,6 +266,7 @@ export function gitlabQuery(projectPaths: readonly string[] = []): string {
   const mine = `currentUser {
     authored: authoredMergeRequests${list.replace('%n', String(MINE_LIMIT))}
     reviewing: reviewRequestedMergeRequests${list.replace('%n', String(MINE_LIMIT))}
+    assigned: assignedMergeRequests${list.replace('%n', String(MINE_LIMIT))}
   }`
   return `${GITLAB_FIELDS}\nquery {\n  ${(projects.length > 0 ? projects : [mine]).join('\n  ')}\n}`
 }
@@ -295,11 +298,12 @@ function gitlabChecks(status: string | undefined): PullRequest['checks'] {
 
 export function parseGitlab(
   host: string,
-  data: { currentUser?: { authored?: GitlabList; reviewing?: GitlabList } | null } & Record<string, unknown>,
+  data: { currentUser?: { authored?: GitlabList; reviewing?: GitlabList; assigned?: GitlabList } | null } & Record<string, unknown>,
 ): PullRequest[] {
   const lists: [string, GitlabList | undefined][] = [
     ['authored', data.currentUser?.authored],
     ['reviewing', data.currentUser?.reviewing],
+    ['assigned', data.currentUser?.assigned],
     ...Object.entries(data)
       .filter(([alias]) => alias !== 'currentUser')
       .map(([alias, project]) => [alias, (project as { mergeRequests?: GitlabList } | null)?.mergeRequests] as [string, GitlabList | undefined]),
@@ -324,6 +328,7 @@ export function parseGitlab(
         hasConflicts: node.conflicts,
         isMine: alias === 'authored',
         isReviewing: alias === 'reviewing',
+        isAssigned: alias === 'assigned',
         updatedAt: node.updatedAt,
       }
     }),
@@ -375,6 +380,8 @@ export function parseAzure(org: string, alias: string, nodes: readonly AzureNode
       hasConflicts: node.mergeStatus === 'conflicts',
       isMine: alias === 'authored',
       isReviewing: alias === 'reviewing',
+      // Azure DevOps pull requests have reviewers but no assignee.
+      isAssigned: false,
       // ponytail: the list has no last-updated time, so PRs sort by when they were opened.
       updatedAt: node.creationDate,
     }
@@ -524,12 +531,27 @@ export function dedupe(pulls: readonly PullRequest[]): PullRequest[] {
   const byUrl = new Map<string, PullRequest>()
   for (const pull of pulls) {
     const seen = byUrl.get(pull.url)
-    byUrl.set(pull.url, seen ? { ...seen, isMine: seen.isMine || pull.isMine, isReviewing: seen.isReviewing || pull.isReviewing } : pull)
+    byUrl.set(
+      pull.url,
+      seen
+        ? {
+            ...seen,
+            isMine: seen.isMine || pull.isMine,
+            isReviewing: seen.isReviewing || pull.isReviewing,
+            isAssigned: seen.isAssigned || pull.isAssigned,
+          }
+        : pull,
+    )
   }
   return [...byUrl.values()]
 }
 
 // ---------------------------------------------------------------- drawing
+
+/** Whether a PR is the person's to act on: they wrote it, or are its reviewer or assignee. */
+export function isForMe(pull: PullRequest): boolean {
+  return pull.isMine || pull.isReviewing || pull.isAssigned
+}
 
 /** A block in the pane: a session repo (`isLocal`), or the rest of an owner's repos with PRs of yours. */
 export type Group = { name: string; isLocal: boolean; pulls: PullRequest[] }
@@ -590,6 +612,8 @@ export function stateMarks(pull: PullRequest): Mark[] {
   if (pull.review === 'changes') out.push({ text: 'Changes requested', color: 'warning' })
   if (pull.hasConflicts) out.push({ text: 'Conflicts', color: 'error' })
   if (pull.isReviewing) out.push({ text: 'Your review', color: 'suggestion' })
+  // Assigning your own to yourself is routine, and says nothing new.
+  if (pull.isAssigned && !pull.isMine) out.push({ text: 'Assigned to you', color: 'suggestion' })
   return out
 }
 

@@ -17,6 +17,7 @@ export type PullRequest = {
   hasConflicts: boolean
   isMine: boolean
   isReviewing: boolean
+  isAssigned: boolean
   /** ISO time of the last update; the pane sorts by it. */
   updatedAt: string
 }
@@ -44,6 +45,8 @@ declare module 'claude-code' {
       errors: string[]
       /** The blocks folded shut in the pane, by name. */
       folded: string[]
+      /** True while the pane shows only the pull requests that are the person's to act on. */
+      isMineOnly: boolean
       /** The folder the session started in: the repos in or below it decide what the pane shows. */
       root: string | null
       /** The services that need a login, each drawn with a Log in button. */
