@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { LocalRepo } from '../types'
 import { AZURE_DATA, GITHUB_DATA } from './fixtures'
-import { clean, dedupe, fetchPulls, isLinkOn, githubQuery, gitlabQuery, groupPulls, parseAzure, parseGithub, parseGitlab, parseRemote, reference, serviceOf, isHostName, stateMarks, tokenPage } from '../hooks/prs'
+import { clean, dedupe, fetchPulls, isLinkOn, githubQuery, gitlabQuery, groupPulls, isForMe, parseAzure, parseGithub, parseGitlab, parseRemote, reference, serviceOf, isHostName, stateMarks, tokenPage } from '../hooks/prs'
 import type { Io } from '../hooks/prs'
 
 describe('remotes', () => {
@@ -65,6 +65,7 @@ describe('GitHub', () => {
     expect(query).toContain('author:@me user:upstream ')
     expect(query).toContain('review-requested:@me user:sam ')
     expect(query.match(/author:@me/g)).toHaveLength(2)
+    expect(query.match(/assignee:@me/g)).toHaveLength(2)
     expect(query).toContain('r0: search(type: ISSUE, first: 5, query: "is:pr is:open archived:false repo:upstream/pipelines')
   })
 
@@ -95,12 +96,12 @@ describe('GitLab', () => {
       headPipeline: { status: 'RUNNING' },
     }
     const pulls = parseGitlab('gitlab.example.com', {
-      currentUser: { authored: { nodes: [] }, reviewing: { nodes: [node] } },
+      currentUser: { authored: { nodes: [] }, reviewing: { nodes: [node] }, assigned: { nodes: [node] } },
       p0: { mergeRequests: { nodes: [node] } },
       p1: null,
     })
     expect(dedupe(pulls)).toEqual([
-      expect.objectContaining({ number: 7, checks: 'pending', review: 'approved', isReviewing: true, headRepo: null }),
+      expect.objectContaining({ number: 7, checks: 'pending', review: 'approved', isReviewing: true, isAssigned: true, headRepo: null }),
     ])
   })
 })
@@ -177,6 +178,25 @@ describe('logins', () => {
       'https://gitlab.example.com/-/user_settings/personal_access_tokens?name=Claude%20Code%20pull%20requests&scopes=api,write_repository',
     )
     expect(tokenPage({ service: 'azure', host: 'dev.azure.com/acme' })).toBe('https://dev.azure.com/acme/_usersSettings/tokens')
+  })
+})
+
+describe('mine', () => {
+  const [stranger] = parseGithub({ r0: GITHUB_DATA.r0 })
+
+  test('is what you wrote, review or are assigned, however many searches it came back from', () => {
+    expect(isForMe(stranger!)).toBe(false)
+    for (const alias of ['authored0', 'reviewing0', 'assigned0']) {
+      const [pull, ...rest] = dedupe(parseGithub({ r0: GITHUB_DATA.r0, [alias]: GITHUB_DATA.r0 }))
+      expect(rest).toEqual([])
+      expect(isForMe(pull!)).toBe(true)
+    }
+  })
+
+  test("says when someone else's is assigned to you, not when your own is", () => {
+    const words = (isMine: boolean) => stateMarks({ ...stranger!, isAssigned: true, isMine }).map(mark => mark.text)
+    expect(words(false)).toContain('Assigned to you')
+    expect(words(true)).not.toContain('Assigned to you')
   })
 })
 

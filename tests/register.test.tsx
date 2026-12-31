@@ -91,6 +91,24 @@ describe('register', () => {
     await pane.unmount()
   })
 
+  test("Mine leaves out everyone else's until pressed again", async ($, on) => {
+    workspace(on)
+    await $.session.start({ cwd: '/ws', surface: 'desktop', isInteractive: true })
+    await $.command.run({ command: 'prs', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+
+    for (const surface of ['terminal', 'desktop'] as const) {
+      const pane = await $.ui.mount({ ...PANE, surface })
+      await pane.press({ key: 'mine' })
+      expect(await pane.find({ type: 'Text', text: /^Mine: 2 open$/ })).toBeDefined()
+      expect(await pane.find({ type: 'Text', text: /Pause tasks/ })).toBeUndefined()
+      expect(await pane.find({ type: 'Text', text: /Fix parallel for loop/ })).toBeDefined()
+      await pane.press({ key: 'mine' })
+      expect(await pane.find({ type: 'Text', text: /^3 open$/ })).toBeDefined()
+      expect(await pane.find({ type: 'Text', text: /Pause tasks/ })).toBeDefined()
+      await pane.unmount()
+    }
+  })
+
   test('Review asks Claude to review that pull request by its URL alone', async ($, on) => {
     workspace(on)
     const prompts: string[] = []

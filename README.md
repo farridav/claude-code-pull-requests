@@ -20,10 +20,12 @@ In a terminal the icons are short words:
   <img alt="The Pull requests pane: a block for each repo with its pull requests, then Also in acme, in a terminal" src="docs/images/terminal-light.png" width="520">
 </picture>
 
+**Mine** (`m`, the person icon in the desktop app) narrows the pane to the pull requests you wrote, are assigned to or are asked to review. Press it again for everyone's. Azure DevOps has no assignees, so there it's yours and your reviews.
+
 Each title links to the pull request. The eye (**review** in a terminal) asks Claude to review it. The chevron folds a block away, leaving its name and count.
 
 - **Your repos** are the git repo the session starts in, or every repo below it in a folder of repos, four levels deep at most. A pull request belongs to a repo when its target or its source matches any of the repo's remotes, so your PRs from a fork land under the repo you cloned. Each repo shows everyone's, the five most recently updated.
-- **Also in …** holds the open pull requests you wrote or are asked to review in repos you haven't cloned, one block per owner. The owners are those of your repos' remotes: a GitHub user or organisation, a GitLab top-level group, or an Azure DevOps organisation. On Azure DevOps that's only the projects your repos are in, as `az` asks one project at a time.
+- **Also in …** holds the open pull requests you wrote, are assigned to or are asked to review in repos you haven't cloned, one block per owner. The owners are those of your repos' remotes: a GitHub user or organisation, a GitLab top-level group, or an Azure DevOps organisation. On Azure DevOps that's only the projects your repos are in, as `az` asks one project at a time.
 - **Only the services your repos use are asked.** With no repo here on GitLab, GitLab isn't contacted and never asks for a login.
 
 Entering a worktree doesn't change the list: it stays with the folder the session started in.
@@ -35,6 +37,7 @@ Entering a worktree doesn't change the list: it stays with the folder the sessio
 | `Approved` `Changes requested` | Where its review stands (GitLab reports approval alone). On Azure DevOps, a vote to wait for the author or a rejection counts as changes requested |
 | `Conflicts` | Conflicts with its target branch |
 | `Your review` | Your review is requested |
+| `Assigned to you` | Someone else's, assigned to you |
 | A name | Its author, when it isn't you |
 
 ## Commands
@@ -117,7 +120,7 @@ Or skip that: a service you're not logged in to shows in the pane with a **Log i
 | --- | --- |
 | `session.start` | Registers `/prs`, opens the pane, refreshes, and starts the refresh timer |
 | `command.run` of `prs` | Opens the pane, refreshes, and answers with a count, never the titles |
-| `ui.render` of the `pull-requests` `Pane` | Draws the repos and their pull requests, with Refresh, Review, Log in and the token box |
+| `ui.render` of the `pull-requests` `Pane` | Draws the repos and their pull requests, with Mine, Refresh, Review, Log in and the token box |
 
 ## What it calls on `$`
 
@@ -128,7 +131,7 @@ Or skip that: a service you're not logged in to shows in the pane with a **Log i
 | Command | When |
 | --- | --- |
 | `git -C <repo> remote -v` | Each refresh, in each repo found |
-| `gh api graphql` | Each refresh, when a repo is on GitHub: one request covering each repo's latest, and your PRs and review requests under each owner |
+| `gh api graphql` | Each refresh, when a repo is on GitHub: one request covering each repo's latest, and your PRs, review requests and assignments under each owner |
 | `glab api graphql --hostname <host>` | Each refresh, for each GitLab host a repo is on: one request for yours, and one for every eight repos, since GitLab limits how much a query may ask |
 | `az repos pr list` | Each refresh, for each project a repo is on: two per project (`--creator=me`, `--reviewer=me`) and one per repo |
 | `gh auth login --with-token`, `glab auth login --hostname <host> --stdin`, `az devops login --organization=<org>` | When you paste a token after Log in |
